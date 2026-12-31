@@ -563,7 +563,9 @@ static void tray(DWORD action, const wchar_t* balloon = nullptr) {
     n.uID = 1;
     n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     n.uCallbackMessage = WM_TRAY;
-    n.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    static HICON icon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    n.hIcon = icon;
     lstrcpynW(n.szTip, (L"Open Agent Call (" + g_hotkeyText + L")").c_str(), 128);
     if (balloon) {
         n.uFlags |= NIF_INFO;

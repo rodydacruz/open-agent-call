@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Open Agent Call: a chat that becomes a call</title>
+  <rect width="256" height="256" rx="56" fill="#30302E"/>
+  <path d="M76 40H180A40 40 0 0 1 220 80V142A40 40 0 0 1 180 182H122L76 222V182A40 40 0 0 1 36 142V80A40 40 0 0 1 76 40Z" fill="#F0EEE6"/>
+  <g transform="translate(120 120) rotate(-135)" fill="#B9684B">
+    <path d="M-44 10C-40 -34 40 -34 44 10" fill="none" stroke="#B9684B" stroke-width="22"/>
+    <rect x="-57" y="2" width="32" height="30" rx="8"/>
+    <rect x="25" y="2" width="32" height="30" rx="8"/>
+  </g>
+</svg>

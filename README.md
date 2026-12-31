@@ -1,5 +1,7 @@
 # Open Agent Call
 
+<img src="assets/icon.svg" width="96" alt="A chat bubble with a phone inside">
+
 A small Windows launcher for the Claude desktop app. Press **Ctrl+Alt+C**, pick a chat, and it opens
 with a voice call started. One C++ file, plain Win32, no libraries. Not affiliated with Anthropic.
 
