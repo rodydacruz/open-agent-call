@@ -5,8 +5,6 @@
 A small Windows launcher for the Claude desktop app. Press **Ctrl+Alt+C**, pick a chat, and it opens
 with a voice call started. One C++ file, plain Win32, no libraries. Not affiliated with Anthropic.
 
-> Early version: opening a chat and starting the call have not been tested end to end yet.
-
 ## Use
 
 | Key | Action |
