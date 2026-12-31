@@ -47,3 +47,7 @@ Texts are in `src/locales`; `strings.h` says how to add a language.
   and only when the chat you picked is the one on screen. A Claude update could rename the button;
   then the chat still opens and a message asks you to click it.
 - It makes no network requests and does not read your login.
+
+## License
+
+[MIT](LICENSE)
