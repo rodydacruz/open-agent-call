@@ -1,0 +1,15 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest # comes with g++
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: .\test.cmd
+      - run: .\build.cmd

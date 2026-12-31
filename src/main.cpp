@@ -26,6 +26,7 @@ struct Item {
     long long time = 0;  // Unix ms; 0 = unknown
     bool code = false;   // Code session, else a regular chat
     bool browse = false; // the row that opens Claude's own chat list
+    wstring link;        // set for the rows that are not a saved chat
 };
 
 struct Theme {
@@ -50,7 +51,8 @@ static wstring g_dir, g_hotkeyText;
 static const Strings* g_t = kLanguages[0];
 static volatile LONG g_job; // only the newest background job may act
 
-static const int kWidth = 480, kPad = 8, kSearch = 44, kRow = 36, kFoot = 32, kMaxRows = 8;
+static const wchar_t *kNewChat = L"new-chat", *kNewCode = L"new-code"; // ids of the "new" rows
+static const int kWidth = 480, kPad = 8, kSearch = 44, kRow = 36, kFoot = 32, kMaxRows = 10;
 static int px(int v) { return MulDiv(v, g_dpi, 96); }
 
 // ---------- chat list ----------
@@ -278,15 +280,25 @@ struct Job {
     LONG no;
     wstring id;      // chat to call; empty = only collect regular chats
     int seconds;
+    wstring link;    // set when Claude was closed: opened once more if Claude starts on another page
 };
 
-static bool pressCall(IUIAutomation* a, IUIAutomationElement* win, const wstring& id) {
+enum Press { NOT_HERE, NO_BUTTON, PRESSED };
+
+static bool isPage(const wstring& url, const wstring& id) {
+    const wstring site = L"https://claude.ai/";
+    if (url.compare(0, site.size(), site)) return false;
+    if (id == kNewChat) return url.compare(site.size(), 3, L"new") == 0;
+    if (id == kNewCode) return url.compare(site.size(), 7, L"epitaxy") == 0 && url.find(L"local_") == wstring::npos;
+    return url.find(id) != wstring::npos;
+}
+
+static Press pressCall(IUIAutomation* a, IUIAutomationElement* win, const wstring& id) {
     bool here = false, done = false; // never press the button of some other chat
     each(a, win, UIA_DocumentControlTypeId, [&](IUIAutomationElement* d) {
-        wstring url = prop(d, UIA_ValueValuePropertyId);
-        return here = url.find(L"https://claude.ai/") == 0 && url.find(id) != wstring::npos;
+        return here = isPage(prop(d, UIA_ValueValuePropertyId), id);
     });
-    if (!here) return false;
+    if (!here) return NOT_HERE;
     each(a, win, UIA_ButtonControlTypeId, [&](IUIAutomationElement* b) {
         wstring name = prop(b, UIA_NamePropertyId);
         BOOL on = FALSE;
@@ -299,7 +311,7 @@ static bool pressCall(IUIAutomation* a, IUIAutomationElement* win, const wstring
             }
         return false;
     });
-    return done;
+    return done ? PRESSED : NO_BUTTON;
 }
 
 static void collectChats(IUIAutomation* a, IUIAutomationElement* win, std::vector<Item>& out) {
@@ -326,16 +338,21 @@ static DWORD WINAPI worker(void* arg) {
     {
         Com<IUIAutomation> a;
         CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation), (void**)&a);
-        ULONGLONG end = GetTickCount64() + job.seconds * 1000ULL;
+        ULONGLONG end = GetTickCount64() + job.seconds * 1000ULL, windowSince = 0;
         while (a && !called && g_job == job.no && GetTickCount64() < end) {
             Sleep(250);
             std::vector<HWND> wins;
             EnumWindows(findClaude, (LPARAM)&wins);
+            if (!wins.empty() && !windowSince) windowSince = GetTickCount64();
+            bool here = false;
             for (HWND h : wins) {
                 Com<IUIAutomationElement> w;
                 if (FAILED(a->ElementFromHandle(h, &w)) || !w) continue;
                 if (!job.id.empty()) {
-                    if (g_job == job.no && (called = pressCall(a.p, w.p, job.id))) break;
+                    if (g_job != job.no) break;
+                    Press p = pressCall(a.p, w.p, job.id);
+                    here |= p != NOT_HERE;
+                    if ((called = p == PRESSED)) break;
                 } else {
                     auto* found = new std::vector<Item>;
                     collectChats(a.p, w.p, *found);
@@ -343,6 +360,12 @@ static DWORD WINAPI worker(void* arg) {
                 }
             }
             if (job.id.empty()) Sleep(750);
+            // Claude has just started, but did not go to the chat: ask once more.
+            if (!job.link.empty() && !here && !called && g_job == job.no && windowSince &&
+                GetTickCount64() - windowSince > 10000) {
+                ShellExecuteW(nullptr, L"open", job.link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                job.link.clear();
+            }
         }
     }
     if (!job.id.empty() && !called && g_job == job.no) PostMessageW(g_wnd, WM_CALL_FAILED, 0, 0);
@@ -350,8 +373,8 @@ static DWORD WINAPI worker(void* arg) {
     return 0;
 }
 
-static void startJob(const wstring& id, int seconds) {
-    Job* j = new Job{InterlockedIncrement(&g_job), id, seconds};
+static void startJob(const wstring& id, int seconds, const wstring& link = L"") {
+    Job* j = new Job{InterlockedIncrement(&g_job), id, seconds, link};
     HANDLE t = CreateThread(nullptr, 0, worker, j, 0, nullptr);
     if (t) CloseHandle(t);
     else delete j;
@@ -385,15 +408,30 @@ static void refresh(bool reset) {
     wchar_t q[256] = {0};
     GetWindowTextW(g_edit, q, 256);
     g_view.clear();
+    auto addNew = [] {
+        Item chat, code;
+        chat.id = kNewChat;
+        chat.title = g_t->newChat;
+        chat.link = L"claude://claude.ai/new?surface=chat";
+        code.id = kNewCode;
+        code.title = g_t->newCode;
+        code.link = L"claude://code/new";
+        if (g_filter != 1) g_view.push_back(chat);
+        if (g_filter != 2) g_view.push_back(code);
+    };
+    if (!*q) addNew(); // on top, but below the matches of a search
+    int first = (int)g_view.size();
     for (auto& i : g_items)
         if ((g_filter == 0 || (g_filter == 1) == i.code) && matches(i, q)) g_view.push_back(i);
     if (g_filter == 2) {
         Item b;
         b.browse = true;
         b.title = g_t->more;
+        b.link = L"claude://claude.ai/chat/";
         g_view.push_back(b);
     }
-    if (reset) g_sel = g_top = 0;
+    if (*q) addNew();
+    if (reset) g_sel = first, g_top = 0; // start on the newest chat, not on "New chat"
     keepVisible();
     SetWindowPos(g_wnd, nullptr, 0, 0, px(kWidth), px(kPad * 2 + kSearch + kRow * rowsShown() + kFoot),
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -455,12 +493,15 @@ static void showLauncher() {
 static void openSelected(bool call) {
     if (g_sel < 0 || g_sel >= (int)g_view.size()) return;
     Item it = g_view[g_sel];
-    wstring link = L"claude://claude.ai/" + wstring(it.code ? L"epitaxy/" : L"chat/") + it.id;
+    wstring link = !it.link.empty() ? it.link : L"claude://claude.ai/" + wstring(it.code ? L"epitaxy/" : L"chat/") + it.id;
+    std::vector<HWND> wins;
+    EnumWindows(findClaude, (LPARAM)&wins);
+    bool closed = wins.empty(); // the link starts Claude too, but that takes longer
     INT_PTR r = (INT_PTR)ShellExecuteW(g_wnd, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     hideLauncher();
     if (r <= 32) MessageBoxW(nullptr, g_t->openFailed, L"Open Agent Call", MB_ICONWARNING);
-    else if (it.browse) startJob(L"", 10);
-    else if (call) startJob(it.id, 25);
+    else if (it.browse) startJob(L"", closed ? 45 : 10);
+    else if (call) startJob(it.id, closed ? 90 : 25, closed ? link : L"");
     else InterlockedIncrement(&g_job); // drop a call that is still waiting for its button
 }
 
@@ -514,10 +555,10 @@ static void paint(HDC out, RECT rc) {
         int right = kWidth - kPad - 12;
         if (sel && !it.browse) text(g_icons, g_theme.accent, L"\uE717", {px(right - 16), px(y), px(right), px(y + kRow)}, DT_RIGHT);
         text(g_small, g_theme.muted, ago(it.time), {px(right - 56), px(y), px(right - 24), px(y + kRow)}, DT_RIGHT);
-        if (!it.browse)
+        if (it.link.empty())
             text(g_small, g_theme.muted, it.code ? it.folder : g_t->chatTab, {px(right - 172), px(y), px(right - 62), px(y + kRow)}, DT_RIGHT | DT_END_ELLIPSIS);
-        text(g_font, it.browse ? g_theme.muted : sel ? g_theme.strong : g_theme.text, it.title,
-             {px(kPad + 12), px(y), px(right - (it.browse ? 0 : 184)), px(y + kRow)}, DT_LEFT | DT_END_ELLIPSIS);
+        text(g_font, sel ? g_theme.strong : it.link.empty() ? g_theme.text : g_theme.muted, it.title,
+             {px(kPad + 12), px(y), px(right - (it.link.empty() ? 184 : 24)), px(y + kRow)}, DT_LEFT | DT_END_ELLIPSIS);
     }
     int fy = kPad + kSearch + kRow * rowsShown();
     text(g_small, g_theme.muted, g_t->help,
@@ -590,10 +631,10 @@ static void pickLanguage() { // "language" in the ini file, else the Windows dis
         if (want.compare(0, 2, l->code) == 0) g_t = l;
 }
 
-static bool registerHotkey() { // e.g. "ctrl+alt+c", from open-agent-call.ini
-    g_hotkeyText = setting(L"hotkey", L"ctrl+alt+c");
-    UINT mods = MOD_NOREPEAT, key = 0;
-    wstring s = g_hotkeyText + L"+", part;
+static bool parseHotkey(const wstring& text, UINT& mods, UINT& key) { // e.g. "ctrl+alt+c"
+    mods = MOD_NOREPEAT;
+    key = 0;
+    wstring s = text + L"+", part;
     for (wchar_t c : s) {
         if (c == ' ') continue;
         if (c != '+') { part += c; continue; }
@@ -602,11 +643,19 @@ static bool registerHotkey() { // e.g. "ctrl+alt+c", from open-agent-call.ini
         else if (part == L"shift") mods |= MOD_SHIFT;
         else if (part == L"win") mods |= MOD_WIN;
         else if (part == L"space") key = VK_SPACE;
-        else if (part.size() > 1 && part[0] == 'f') key = VK_F1 - 1 + _wtoi(part.c_str() + 1);
-        else if (part.size() == 1) key = LOBYTE(VkKeyScanW(part[0]));
+        else if (part.size() > 1 && part[0] == 'f' && _wtoi(part.c_str() + 1) >= 1 && _wtoi(part.c_str() + 1) <= 24)
+            key = VK_F1 - 1 + _wtoi(part.c_str() + 1);
+        else if (part.size() == 1 && VkKeyScanW(part[0]) != -1) key = LOBYTE(VkKeyScanW(part[0]));
+        else return false;
         part.clear();
     }
-    return key && RegisterHotKey(g_wnd, 1, mods, key);
+    return key != 0;
+}
+
+static bool registerHotkey() {
+    UINT mods, key;
+    g_hotkeyText = setting(L"hotkey", L"ctrl+alt+c");
+    return parseHotkey(g_hotkeyText, mods, key) && RegisterHotKey(g_wnd, 1, mods, key);
 }
 
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
